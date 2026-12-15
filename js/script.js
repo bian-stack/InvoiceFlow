@@ -3,6 +3,7 @@
   "use strict";
 
   const STORAGE_KEY = "invoiceflow-data-v1";
+  const INVOICE_API = "api/invoices.php";
   const rupiah = new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 });
   const dateFormat = new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", year: "numeric" });
   const todayISO = () => new Date().toISOString().slice(0, 10);
@@ -63,6 +64,7 @@
   let editingInvoiceId = null;
   let editingEntity = null;
   let chartPeriod = "6";
+  let invoiceApiEnabled = false;
 
   function saveData() {
     try {
@@ -73,6 +75,47 @@
       toast("Penyimpanan gagal. Periksa ruang LocalStorage browser.", "error");
       return false;
     }
+  }
+
+  async function loadRemoteInvoices() {
+    try {
+      const response = await fetch(INVOICE_API, { headers: { Accept: "application/json" } });
+      if (response.status === 404) return;
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Database invoice tidak dapat dibaca.");
+      if (!Array.isArray(result.invoices)) throw new Error("Respons server invoice tidak valid.");
+      invoiceApiEnabled = true;
+      data.invoices = result.invoices;
+      saveData();
+      render();
+    } catch (error) {
+      console.error("Tidak dapat memuat invoice dari API MySQL.", error);
+      if (error instanceof SyntaxError || (error && error.message !== "Failed to fetch")) {
+        toast("Database invoice tidak dapat diakses. Data lokal tetap tersedia.", "error");
+      }
+    }
+  }
+
+  async function saveRemoteInvoice(invoice) {
+    if (!invoiceApiEnabled) return invoice;
+    const response = await fetch(INVOICE_API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(invoice)
+    });
+    const result = await response.json();
+    if (!response.ok || !result.invoice) throw new Error(result.error || "Invoice gagal disimpan ke database.");
+    return result.invoice;
+  }
+
+  async function deleteRemoteInvoice(id) {
+    if (!invoiceApiEnabled) return;
+    const response = await fetch(INVOICE_API + "?id=" + encodeURIComponent(id), {
+      method: "DELETE",
+      headers: { Accept: "application/json" }
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Invoice gagal dihapus dari database.");
   }
 
   function toast(message, type) {
@@ -87,12 +130,22 @@
   function invoiceTotals(invoice) {
     const subtotal = (invoice.items || []).reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.price || 0), 0);
     const discount = Math.min(subtotal, Math.max(0, Number(invoice.discount || 0)));
-    const taxable = Math.max(0, subtotal - discount);
+    const additionalFee = Math.max(0, Number(invoice.additionalFee || 0));
+    const taxable = Math.max(0, subtotal - discount) + additionalFee;
     const taxAmount = taxable * Number(invoice.tax || 0) / 100;
-    return { subtotal, discount, taxAmount, total: taxable + taxAmount };
+    return { subtotal, discount, additionalFee, taxAmount, total: taxable + taxAmount };
   }
 
   function customerById(id) { return data.customers.find((customer) => customer.id === id) || { name: "Pelanggan dihapus", email: "", phone: "", address: "" }; }
+  function invoiceCustomer(invoice) {
+    const savedCustomer = customerById(invoice.customerId);
+    return {
+      name: invoice.customerName || savedCustomer.name,
+      email: invoice.customerEmail || savedCustomer.email,
+      phone: invoice.customerPhone || savedCustomer.phone,
+      address: invoice.customerAddress || savedCustomer.address
+    };
+  }
   function statusLabel(status) { return ({ paid: "Paid", unpaid: "Unpaid", overdue: "Overdue" })[status] || "Unpaid"; }
   function statusClass(status) { return "status status-" + (["paid", "unpaid", "overdue"].includes(status) ? status : "unpaid"); }
 
@@ -110,7 +163,7 @@
   function invoiceRows(invoices, includeActions) {
     if (!invoices.length) return '<tr><td colspan="6"><div class="empty-state">Tidak ada invoice yang cocok.</div></td></tr>';
     return invoices.map((invoice) => {
-      const customer = customerById(invoice.customerId);
+      const customer = invoiceCustomer(invoice);
       const total = invoiceTotals(invoice).total;
       const status = getInvoiceStatus(invoice);
       return '<tr><td><span class="invoice-id">' + escapeHtml(invoice.number) + '</span></td><td><div class="customer-cell"><span class="mini-avatar">' + escapeHtml(initials(customer.name)) + "</span>" + escapeHtml(customer.name) + '</div></td><td>' + formatDate(invoice.issueDate) + '</td><td>' + formatDate(invoice.dueDate) + '</td><td><span class="amount-cell">' + formatMoney(total) + '</span></td><td><span class="' + statusClass(status) + '">' + statusLabel(status) + "</span></td>" + (includeActions ? '<td><div class="row-actions"><button class="row-action" data-action="view-invoice" data-id="' + escapeHtml(invoice.id) + '" title="Lihat detail" aria-label="Lihat detail">↗</button><button class="row-action" data-action="edit-invoice" data-id="' + escapeHtml(invoice.id) + '" title="Edit invoice" aria-label="Edit invoice">✎</button><button class="row-action" data-action="toggle-payment" data-id="' + escapeHtml(invoice.id) + '" title="' + (status === "paid" ? "Tandai belum dibayar" : "Tandai sudah dibayar") + '" aria-label="' + (status === "paid" ? "Tandai belum dibayar" : "Tandai sudah dibayar") + '">' + (status === "paid" ? "◷" : "✓") + '</button><button class="row-action danger" data-action="delete-invoice" data-id="' + escapeHtml(invoice.id) + '" title="Hapus invoice" aria-label="Hapus invoice">×</button></div></td>' : "") + "</tr>";
@@ -137,7 +190,7 @@
       statCard("Belum dibayar", String(pending.length), "◷", "icon-orange", formatMoney(outstanding) + " menunggu pembayaran") +
       '</div><div class="dashboard-grid"><section class="panel"><div class="panel-header"><div><h2 class="panel-title">Ringkasan pendapatan</h2><p class="panel-subtitle">Pendapatan invoice lunas per bulan</p></div><div class="heading-actions"><select class="select-small" id="revenuePeriod" aria-label="Periode grafik"><option value="6"' + selected(chartPeriod, "6") + '>6 bulan</option><option value="12"' + selected(chartPeriod, "12") + '>12 bulan</option></select><div class="chart-legend"><span class="legend-dot"></span>Pendapatan</div></div></div><div class="chart-wrap"><canvas id="revenueChart" aria-label="Grafik pendapatan bulanan"></canvas><div class="chart-tooltip" id="chartTooltip"></div></div></section>' +
       '<section class="panel"><div class="panel-header"><div><h2 class="panel-title">Pembayaran terbaru</h2><p class="panel-subtitle">Invoice yang baru saja dibayar</p></div><button class="row-action" data-page="invoices" title="Lihat semua">↗</button></div><div class="activity-list">' +
-      (latestPaid.length ? latestPaid.map((invoice) => { const customer = customerById(invoice.customerId); return '<div class="activity-item"><div class="activity-mark">✓</div><div class="activity-content"><strong>' + escapeHtml(customer.name) + '</strong><span>' + escapeHtml(invoice.number) + " · " + formatDate(invoice.issueDate) + '</span></div><span class="activity-amount">' + formatMoney(invoiceTotals(invoice).total) + "</span></div>"; }).join("") : '<div class="empty-state">Belum ada pembayaran diterima.</div>') +
+      (latestPaid.length ? latestPaid.map((invoice) => { const customer = invoiceCustomer(invoice); return '<div class="activity-item"><div class="activity-mark">✓</div><div class="activity-content"><strong>' + escapeHtml(customer.name) + '</strong><span>' + escapeHtml(invoice.number) + " · " + formatDate(invoice.issueDate) + '</span></div><span class="activity-amount">' + formatMoney(invoiceTotals(invoice).total) + "</span></div>"; }).join("") : '<div class="empty-state">Belum ada pembayaran diterima.</div>') +
       '</div></section></div><section class="table-panel"><div class="table-toolbar"><h2 class="panel-title">Invoice terbaru</h2><button class="btn btn-secondary" data-page="invoices">Lihat semua invoice <span>→</span></button></div>' + invoiceTable(recent) + "</section>";
   }
   function statCard(label, value, icon, iconClass, foot) {
@@ -146,7 +199,7 @@
 
   function invoicesPage() {
     const filtered = data.invoices.filter((invoice) => {
-      const customer = customerById(invoice.customerId);
+      const customer = invoiceCustomer(invoice);
       const query = invoiceQuery.toLowerCase();
       const matchQuery = !query || [invoice.number, customer.name, customer.email].some((value) => String(value || "").toLowerCase().includes(query));
       const status = getInvoiceStatus(invoice);
@@ -184,6 +237,7 @@
     document.getElementById("breadcrumbCurrent").textContent = names[currentPage] || "Dashboard";
     content.innerHTML = (pages[currentPage] || dashboardPage)();
     updateNav();
+    if (currentPage === "invoice-form") updateInvoiceTotals();
     if (currentPage === "dashboard") drawChart();
   }
   function updateNav() {
@@ -204,21 +258,29 @@
   }
   function invoiceFormPage() {
     const existing = editingInvoiceId ? data.invoices.find((invoice) => invoice.id === editingInvoiceId) : null;
-    const invoice = existing || { number: nextInvoiceNumber(), issueDate: todayISO(), dueDate: plusDays(14), customerId: "", discount: 0, tax: 11, notes: "", items: [{ productId: "", name: "", qty: 1, price: 0 }] };
-    const customerOptions = '<option value="">Pilih pelanggan</option>' + data.customers.map((customer) => '<option value="' + escapeHtml(customer.id) + '"' + selected(invoice.customerId, customer.id) + ">" + escapeHtml(customer.name) + "</option>").join("");
-    const itemRows = (invoice.items.length ? invoice.items : [{ productId: "", name: "", qty: 1, price: 0 }]).map((item) => invoiceItemRow(item)).join("");
+    const invoice = existing || { number: nextInvoiceNumber(), issueDate: todayISO(), dueDate: plusDays(14), customerId: "", customerName: "", customerPhone: "", customerAddress: "", discount: 0, additionalFee: 0, tax: 11, notes: "", items: [{ productId: "", name: "", description: "", qty: 1, unit: "PCS", price: 0 }] };
+    const customer = invoiceCustomer(invoice);
+    const customerOptions = '<option value="">Pilih pelanggan tersimpan (opsional)</option>' + data.customers.map((entry) => '<option value="' + escapeHtml(entry.id) + '"' + selected(invoice.customerId, entry.id) + ">" + escapeHtml(entry.name) + "</option>").join("");
+    const itemRows = (invoice.items.length ? invoice.items : [{ productId: "", name: "", description: "", qty: 1, unit: "PCS", price: 0 }]).map((item) => invoiceItemRow(item)).join("");
+    const productOptions = data.products.map((product) => '<option value="' + escapeHtml(product.name) + '"></option>').join("");
     return pageHeading(existing ? "Edit invoice" : "Buat invoice baru", "Lengkapi detail invoice dan informasi pembayaran.") +
-      '<form id="invoiceForm"><div class="content-grid"><div class="form-panel"><section class="form-section"><h2 class="form-section-title">Informasi invoice</h2><div class="form-grid three-col"><div class="field"><label>Nomor invoice</label><input name="number" value="' + escapeHtml(invoice.number) + '" required></div><div class="field"><label>Tanggal dibuat</label><input name="issueDate" type="date" value="' + escapeHtml(invoice.issueDate) + '" required></div><div class="field"><label>Tanggal jatuh tempo</label><input name="dueDate" type="date" value="' + escapeHtml(invoice.dueDate) + '" required></div><div class="field full"><label>Pelanggan</label><select name="customerId" required>' + customerOptions + '</select></div></div></section><section class="form-section"><h2 class="form-section-title">Item invoice</h2><div class="table-wrap"><table class="line-items"><thead><tr><th>Produk / jasa</th><th>Qty</th><th>Harga satuan</th><th>Jumlah</th><th></th></tr></thead><tbody id="invoiceItems">' + itemRows + '</tbody></table></div><button type="button" class="add-line" data-action="add-line">+ Tambah item</button></section><section class="form-section"><h2 class="form-section-title">Pajak & catatan</h2><div class="form-grid"><div class="field"><label>Diskon (Rp)</label><input id="invoiceDiscount" name="discount" type="number" min="0" step="1000" value="' + Number(invoice.discount || 0) + '"></div><div class="field"><label>Pajak (%)</label><input id="invoiceTax" name="tax" type="number" min="0" max="100" step="0.1" value="' + Number(invoice.tax || 0) + '"></div><div class="field full"><label>Catatan untuk pelanggan</label><textarea name="notes" placeholder="Tambahkan catatan atau instruksi pembayaran...">' + escapeHtml(invoice.notes || "") + '</textarea></div></div><div class="totals-box" id="invoiceTotals"></div></section><div class="form-actions"><button type="button" class="btn btn-secondary" data-action="cancel-invoice">Batalkan</button><button class="btn" type="submit">Simpan invoice</button></div></div><aside class="summary-card"><h3>Ringkasan invoice</h3><div class="summary-total"><span>Total pembayaran</span><strong id="summaryGrandTotal">Rp0</strong></div><div class="summary-detail"><div><span>Nomor</span><strong>' + escapeHtml(invoice.number) + '</strong></div><div><span>Status</span><strong>' + (existing ? statusLabel(getInvoiceStatus(existing)) : "Draft") + '</strong></div><div><span>Item</span><strong id="summaryItemCount">1 item</strong></div></div><p class="summary-hint">Invoice akan tersimpan di browser ini. Anda dapat mencetak atau mengunduh PDF setelah disimpan.</p></aside></div></form>';
+      '<form id="invoiceForm"><div class="content-grid"><div class="form-panel"><section class="form-section"><h2 class="form-section-title">Informasi invoice</h2><div class="form-grid three-col"><div class="field"><label for="invoiceNumber">Nomor invoice</label><input id="invoiceNumber" name="number" value="' + escapeHtml(invoice.number) + '" required></div><div class="field"><label for="invoiceDate">Tanggal invoice</label><input id="invoiceDate" name="issueDate" type="date" value="' + escapeHtml(invoice.issueDate) + '" required></div><div class="field"><label for="dueDate">Jatuh tempo</label><input id="dueDate" name="dueDate" type="date" value="' + escapeHtml(invoice.dueDate) + '" required></div></div></section><section class="form-section"><h2 class="form-section-title">Informasi customer</h2><div class="form-grid"><div class="field full"><label for="invoiceCustomerSelect">Customer tersimpan</label><select id="invoiceCustomerSelect" name="customerId">' + customerOptions + '</select><span class="field-hint">Pilih customer tersimpan atau isi detail secara manual.</span></div><div class="field"><label for="customerName">Nama customer</label><input id="customerName" name="customerName" required value="' + escapeHtml(customer.name === "Pelanggan dihapus" ? "" : customer.name) + '" placeholder="Nama customer"></div><div class="field"><label for="customerPhone">Nomor telepon</label><input id="customerPhone" name="customerPhone" value="' + escapeHtml(customer.phone) + '" placeholder="+62 ..."></div><div class="field full"><label for="customerAddress">Alamat customer</label><textarea id="customerAddress" name="customerAddress" placeholder="Alamat lengkap">' + escapeHtml(customer.address) + '</textarea></div></div></section><section class="form-section"><h2 class="form-section-title">Barang atau jasa</h2><datalist id="invoiceProductOptions">' + productOptions + '</datalist><datalist id="invoiceUnits"><option value="PCS"><option value="Unit"><option value="m"><option value="cm"><option value="kg"><option value="Box"><option value="Lusin"><option value="Paket"></datalist><div class="table-wrap"><table class="line-items"><thead><tr><th>Nama & deskripsi</th><th>Qty</th><th>Satuan</th><th>Harga satuan</th><th>Subtotal</th><th></th></tr></thead><tbody id="invoiceItems">' + itemRows + '</tbody></table></div><button type="button" class="add-line" data-action="add-line">+ Tambah barang / jasa</button></section><section class="form-section"><h2 class="form-section-title">Penyesuaian & catatan</h2><div class="form-grid three-col"><div class="field"><label for="invoiceDiscount">Diskon (Rp)</label><input id="invoiceDiscount" name="discount" type="number" min="0" step="1" value="' + Number(invoice.discount || 0) + '"></div><div class="field"><label for="invoiceAdditionalFee">Biaya tambahan (Rp)</label><input id="invoiceAdditionalFee" name="additionalFee" type="number" min="0" step="1" value="' + Number(invoice.additionalFee || 0) + '"></div><div class="field"><label for="invoiceTax">Pajak (%)</label><input id="invoiceTax" name="tax" type="number" min="0" max="100" step="0.1" value="' + Number(invoice.tax || 0) + '"></div><div class="field full"><label for="invoiceNotes">Catatan untuk customer</label><textarea id="invoiceNotes" name="notes" placeholder="Tambahkan catatan atau instruksi pembayaran...">' + escapeHtml(invoice.notes || "") + '</textarea></div></div><div class="totals-box" id="invoiceTotals"></div></section><div class="form-actions"><button type="button" class="btn btn-secondary" data-action="cancel-invoice">Batalkan</button><button class="btn" type="submit">Simpan invoice</button></div></div><aside class="summary-card"><h3>Ringkasan invoice</h3><div class="summary-total"><span>Grand total</span><strong id="summaryGrandTotal">Rp0</strong></div><div class="summary-detail"><div><span>Nomor</span><strong>' + escapeHtml(invoice.number) + '</strong></div><div><span>Status</span><strong>' + (existing ? statusLabel(getInvoiceStatus(existing)) : "Draft") + '</strong></div><div><span>Jumlah barang</span><strong id="summaryItemCount">1 item</strong></div></div><p class="summary-hint">Invoice tersimpan di browser. Jika server PHP/MySQL tersedia, data juga disimpan ke database.</p></aside></div></form>';
   }
   function invoiceItemRow(item) {
-    const options = '<option value="">Pilih item</option>' + data.products.map((product) => '<option value="' + escapeHtml(product.id) + '"' + selected(item.productId, product.id) + ">" + escapeHtml(product.name) + "</option>").join("");
-    return '<tr class="invoice-item-row"><td><select class="item-name" name="productId">' + options + '</select></td><td><input class="item-qty" name="qty" type="number" min="1" step="1" value="' + Math.max(1, Number(item.qty) || 1) + '" aria-label="Jumlah item"></td><td><input class="item-price" name="price" type="number" min="0" step="1000" value="' + Number(item.price || 0) + '" aria-label="Harga satuan"></td><td class="item-total">' + formatMoney(Number(item.qty || 1) * Number(item.price || 0)) + '</td><td><button type="button" class="line-item-remove" data-action="remove-line" aria-label="Hapus item">×</button></td></tr>';
+    return '<tr class="invoice-item-row"><td><input class="item-name" name="name" list="invoiceProductOptions" required value="' + escapeHtml(item.name || "") + '" placeholder="Nama barang / jasa"><input class="item-description" name="description" value="' + escapeHtml(item.description || "") + '" placeholder="Deskripsi (opsional)" aria-label="Deskripsi barang"></td><td><input class="item-qty" name="qty" type="number" min="0.01" step="0.01" value="' + Math.max(0.01, Number(item.qty) || 1) + '" aria-label="Kuantitas"></td><td><input class="item-unit" name="unit" list="invoiceUnits" required value="' + escapeHtml(item.unit || "PCS") + '" placeholder="Satuan" aria-label="Satuan"></td><td><input class="item-price" name="price" type="number" min="0" step="1" value="' + Number(item.price || 0) + '" aria-label="Harga per satuan"></td><td class="item-total">' + formatMoney(Number(item.qty || 1) * Number(item.price || 0)) + '</td><td><button type="button" class="line-item-remove" data-action="remove-line" aria-label="Hapus item">×</button></td></tr>';
   }
   function collectFormItems() {
     return Array.from(document.querySelectorAll(".invoice-item-row")).map((row) => {
-      const productId = row.querySelector('[name="productId"]').value;
-      const product = data.products.find((item) => item.id === productId);
-      return { productId, name: product ? product.name : "", qty: Number(row.querySelector('[name="qty"]').value) || 0, price: Number(row.querySelector('[name="price"]').value) || 0 };
+      const name = row.querySelector('[name="name"]').value.trim();
+      const product = data.products.find((entry) => entry.name.toLowerCase() === name.toLowerCase());
+      return {
+        productId: product ? product.id : "",
+        name,
+        description: row.querySelector('[name="description"]').value.trim(),
+        qty: Number(row.querySelector('[name="qty"]').value) || 0,
+        unit: row.querySelector('[name="unit"]').value.trim(),
+        price: Number(row.querySelector('[name="price"]').value) || 0
+      };
     });
   }
   function updateInvoiceTotals() {
@@ -231,24 +293,25 @@
     });
     const subtotal = items.reduce((sum, item) => sum + item.qty * item.price, 0);
     const discount = Math.min(subtotal, Number(form.elements.discount.value) || 0);
-    const taxable = Math.max(0, subtotal - discount);
+    const additionalFee = Math.max(0, Number(form.elements.additionalFee.value) || 0);
+    const taxable = Math.max(0, subtotal - discount) + additionalFee;
     const tax = taxable * (Number(form.elements.tax.value) || 0) / 100;
     const total = taxable + tax;
-    document.getElementById("invoiceTotals").innerHTML = '<div class="total-row"><span>Subtotal</span><strong>' + formatMoney(subtotal) + '</strong></div><div class="total-row"><span>Diskon</span><strong>− ' + formatMoney(discount) + '</strong></div><div class="total-row"><span>Pajak (' + (Number(form.elements.tax.value) || 0) + '%)</span><strong>' + formatMoney(tax) + '</strong></div><div class="total-row grand"><span>Total</span><strong>' + formatMoney(total) + "</strong></div>";
+    document.getElementById("invoiceTotals").innerHTML = '<div class="total-row"><span>Subtotal</span><strong>' + formatMoney(subtotal) + '</strong></div><div class="total-row"><span>Diskon</span><strong>− ' + formatMoney(discount) + '</strong></div><div class="total-row"><span>Biaya tambahan</span><strong>' + formatMoney(additionalFee) + '</strong></div><div class="total-row"><span>Pajak (' + (Number(form.elements.tax.value) || 0) + '%)</span><strong>' + formatMoney(tax) + '</strong></div><div class="total-row grand"><span>Grand total</span><strong>' + formatMoney(total) + "</strong></div>";
     document.getElementById("summaryGrandTotal").textContent = formatMoney(total);
     document.getElementById("summaryItemCount").textContent = items.reduce((sum, item) => sum + item.qty, 0) + " item";
   }
   function invoiceDetailPage() {
     const invoice = data.invoices.find((item) => item.id === editingInvoiceId);
     if (!invoice) { currentPage = "invoices"; return invoicesPage(); }
-    const customer = customerById(invoice.customerId);
+    const customer = invoiceCustomer(invoice);
     const business = data.business;
     const totals = invoiceTotals(invoice);
-    const lineRows = invoice.items.map((item) => "<tr><td>" + escapeHtml(item.name) + '</td><td class="amount-cell">' + item.qty + "</td><td>" + formatMoney(item.price) + '</td><td class="amount-cell">' + formatMoney(item.qty * item.price) + "</td></tr>").join("");
-    return '<div class="page-heading no-print"><div><h1>Detail invoice</h1><p>Pratinjau invoice dan informasi pembayaran.</p></div><div class="heading-actions"><button class="btn btn-secondary" data-page="invoices">Kembali</button><button class="btn btn-secondary" data-action="edit-invoice" data-id="' + escapeHtml(invoice.id) + '">Edit</button><button class="btn" data-action="print-invoice">Cetak invoice</button></div></div>' +
-      '<section class="detail-hero"><div><div class="detail-label">' + escapeHtml(business.name) + '</div><h1>' + escapeHtml(invoice.number) + '</h1><span class="' + statusClass(getInvoiceStatus(invoice)) + '">' + statusLabel(getInvoiceStatus(invoice)) + '</span></div><div class="detail-total"><span>Total tagihan</span><strong>' + formatMoney(totals.total) + "</strong></div></section>" +
-      '<div class="detail-grid"><article class="detail-card"><h3>Ditagihkan kepada</h3><strong>' + escapeHtml(customer.name) + '</strong><p>' + escapeHtml(customer.email) + '</p><p>' + escapeHtml(customer.phone) + '</p><p>' + escapeHtml(customer.address) + '</p></article><article class="detail-card"><h3>Informasi invoice</h3><p>Tanggal dibuat: <strong>' + formatDate(invoice.issueDate) + '</strong></p><p>Jatuh tempo: <strong>' + formatDate(invoice.dueDate) + '</strong></p><p>Email bisnis: <strong>' + escapeHtml(business.email) + '</strong></p><p>Telepon bisnis: <strong>' + escapeHtml(business.phone) + '</strong></p></article></div>' +
-      '<section class="table-panel detail-table"><div class="table-wrap"><table><thead><tr><th>Deskripsi</th><th>Qty</th><th>Harga satuan</th><th>Total</th></tr></thead><tbody>' + (lineRows || '<tr><td colspan="4" class="empty-state">Tidak ada item.</td></tr>') + '</tbody></table></div><div class="detail-totals"><div class="total-row"><span>Subtotal</span><strong>' + formatMoney(totals.subtotal) + '</strong></div><div class="total-row"><span>Diskon</span><strong>− ' + formatMoney(totals.discount) + '</strong></div><div class="total-row"><span>Pajak (' + Number(invoice.tax || 0) + '%)</span><strong>' + formatMoney(totals.taxAmount) + '</strong></div><div class="total-row grand"><span>Total</span><strong>' + formatMoney(totals.total) + '</strong></div></div></section>' +
+    const lineRows = invoice.items.map((item) => "<tr><td><strong>" + escapeHtml(item.name) + "</strong>" + (item.description ? '<div class="line-description">' + escapeHtml(item.description) + "</div>" : "") + '</td><td class="amount-cell">' + Number(item.qty) + " " + escapeHtml(item.unit || "PCS") + "</td><td>" + formatMoney(item.price) + '</td><td class="amount-cell">' + formatMoney(item.qty * item.price) + "</td></tr>").join("");
+    return '<div class="page-heading no-print"><div><h1>Detail invoice</h1><p>Pratinjau invoice dan informasi pembayaran.</p></div><div class="heading-actions"><button class="btn btn-secondary" data-page="invoices">Kembali</button><button class="btn btn-secondary" data-action="edit-invoice" data-id="' + escapeHtml(invoice.id) + '">Edit</button><button class="btn btn-secondary" data-action="print-invoice">Cetak invoice</button><button class="btn" data-action="download-invoice">Unduh PDF</button></div></div>' +
+      '<section class="detail-hero"><div class="business-identity">' + (business.logo ? '<img class="invoice-logo" src="' + escapeHtml(business.logo) + '" alt="Logo bisnis">' : "") + '<div><div class="detail-label">' + escapeHtml(business.name) + '</div><p class="business-contact">' + escapeHtml(business.address) + '<br>' + escapeHtml(business.phone) + " · " + escapeHtml(business.email) + '</p></div><h1>' + escapeHtml(invoice.number) + '</h1><span class="' + statusClass(getInvoiceStatus(invoice)) + '">' + statusLabel(getInvoiceStatus(invoice)) + '</span></div><div class="detail-total"><span>Grand total tagihan</span><strong>' + formatMoney(totals.total) + "</strong></div></section>" +
+      '<div class="detail-grid"><article class="detail-card"><h3>Ditagihkan kepada</h3><strong>' + escapeHtml(customer.name) + '</strong><p>' + escapeHtml(customer.phone) + '</p><p>' + escapeHtml(customer.address) + '</p></article><article class="detail-card"><h3>Informasi invoice</h3><p>Nomor invoice: <strong>' + escapeHtml(invoice.number) + '</strong></p><p>Tanggal invoice: <strong>' + formatDate(invoice.issueDate) + '</strong></p><p>Jatuh tempo: <strong>' + formatDate(invoice.dueDate) + '</strong></p></article></div>' +
+      '<section class="table-panel detail-table"><div class="table-wrap"><table><thead><tr><th>Barang / jasa</th><th>Kuantitas</th><th>Harga satuan</th><th>Subtotal</th></tr></thead><tbody>' + (lineRows || '<tr><td colspan="4" class="empty-state">Tidak ada item.</td></tr>') + '</tbody></table></div><div class="detail-totals"><div class="total-row"><span>Subtotal</span><strong>' + formatMoney(totals.subtotal) + '</strong></div><div class="total-row"><span>Diskon</span><strong>− ' + formatMoney(totals.discount) + '</strong></div><div class="total-row"><span>Biaya tambahan</span><strong>' + formatMoney(totals.additionalFee) + '</strong></div><div class="total-row"><span>Pajak (' + Number(invoice.tax || 0) + '%)</span><strong>' + formatMoney(totals.taxAmount) + '</strong></div><div class="total-row grand"><span>Grand total</span><strong>' + formatMoney(totals.total) + '</strong></div></div></section>' +
       (invoice.notes ? '<article class="detail-card"><h3>Catatan</h3><p>' + escapeHtml(invoice.notes) + "</p></article>" : "");
   }
 
@@ -264,7 +327,6 @@
       fields = '<div class="form-grid"><div class="field full"><label>Nama produk / jasa</label><input name="name" required value="' + escapeHtml(existing ? existing.name : "") + '" placeholder="Nama item"></div><div class="field full"><label>Deskripsi</label><textarea name="description" placeholder="Deskripsi singkat">' + escapeHtml(existing ? existing.description : "") + '</textarea></div><div class="field full"><label>Harga (Rp)</label><input name="price" type="number" min="0" step="1000" required value="' + (existing ? Number(existing.price) : "") + '" placeholder="0"></div></div>';
     }
     document.getElementById("modalRoot").innerHTML = '<div class="modal-backdrop" data-action="close-modal"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-header"><h2 id="modalTitle">' + title + '</h2><button class="modal-close" type="button" data-action="close-modal" aria-label="Tutup">×</button></div><form id="entityForm">' + fields + '<div class="modal-footer"><button type="button" class="btn btn-secondary" data-action="close-modal">Batal</button><button class="btn" type="submit">Simpan</button></div></form></section></div>';
-    document.querySelector(".modal").addEventListener("click", (event) => event.stopPropagation());
     document.querySelector("#entityForm input").focus();
   }
   function closeModal() { document.getElementById("modalRoot").innerHTML = ""; editingEntity = null; }
@@ -275,7 +337,6 @@
     const title = type === "invoice" ? item.number : item.name;
     const extra = type === "customer" && data.invoices.some((invoice) => invoice.customerId === id) ? "<br>Invoice terkait juga akan tetap tersimpan, tetapi referensi pelanggan akan terputus." : "";
     document.getElementById("modalRoot").innerHTML = '<div class="modal-backdrop" data-action="close-modal"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-header"><h2 id="modalTitle">Hapus data?</h2><button class="modal-close" data-action="close-modal" aria-label="Tutup">×</button></div><div class="modal-body">Apakah Anda yakin ingin menghapus <strong>' + escapeHtml(title) + "</strong>?" + extra + '</div><div class="modal-footer"><button class="btn btn-secondary" data-action="close-modal">Batal</button><button class="btn btn-danger" data-action="confirm-delete" data-type="' + type + '" data-id="' + escapeHtml(id) + '">Hapus</button></div></section></div>';
-    document.querySelector(".modal").addEventListener("click", (event) => event.stopPropagation());
   }
   function renderSearch(kind, query) {
     const rows = document.querySelectorAll("tbody tr");
@@ -376,8 +437,11 @@
       case "toggle-payment": {
         const invoice = data.invoices.find((item) => item.id === id);
         if (invoice) {
-          invoice.status = getInvoiceStatus(invoice) === "paid" ? "unpaid" : "paid";
-          saveData(); render(); toast(invoice.status === "paid" ? "Invoice ditandai sudah dibayar." : "Status invoice diubah menjadi belum dibayar.");
+          const updated = Object.assign({}, invoice, { status: getInvoiceStatus(invoice) === "paid" ? "unpaid" : "paid" });
+          saveRemoteInvoice(updated).then((saved) => {
+            Object.assign(invoice, saved);
+            saveData(); render(); toast(invoice.status === "paid" ? "Invoice ditandai sudah dibayar." : "Status invoice diubah menjadi belum dibayar.");
+          }).catch((error) => toast(error.message, "error"));
         }
         break;
       }
@@ -392,13 +456,21 @@
         const type = action.dataset.type;
         const list = type === "invoice" ? data.invoices : type === "customer" ? data.customers : data.products;
         const index = list.findIndex((entry) => entry.id === id);
+        if (type === "invoice" && invoiceApiEnabled) {
+          deleteRemoteInvoice(id).then(() => {
+            if (index >= 0) list.splice(index, 1);
+            if (editingInvoiceId === id) editingInvoiceId = null;
+            saveData(); closeModal(); render(); toast("Invoice berhasil dihapus.");
+          }).catch((error) => toast(error.message, "error"));
+          break;
+        }
         if (index >= 0) list.splice(index, 1);
         if (type === "invoice" && editingInvoiceId === id) editingInvoiceId = null;
         saveData(); closeModal(); render(); toast("Data berhasil dihapus."); break;
       }
       case "add-line": {
         const body = document.getElementById("invoiceItems");
-        body.insertAdjacentHTML("beforeend", invoiceItemRow({ productId: "", qty: 1, price: 0 }));
+        body.insertAdjacentHTML("beforeend", invoiceItemRow({ productId: "", name: "", description: "", qty: 1, unit: "PCS", price: 0 }));
         updateInvoiceTotals(); break;
       }
       case "remove-line": {
@@ -409,20 +481,37 @@
       case "invoice-prev": invoicePage -= 1; render(); break;
       case "invoice-next": invoicePage += 1; render(); break;
       case "print-invoice": window.print(); break;
+      case "download-invoice": window.print(); break;
     }
   });
 
   document.addEventListener("input", (event) => {
     if (event.target.id === "invoiceSearch") { invoiceQuery = event.target.value; invoicePage = 1; render(); const input = document.getElementById("invoiceSearch"); input.focus(); input.setSelectionRange(invoiceQuery.length, invoiceQuery.length); }
     if (event.target.matches("[data-search]")) renderSearch(event.target.dataset.search, event.target.value);
-    if (event.target.closest("#invoiceForm") && (event.target.matches('[name="qty"],[name="price"],[name="discount"],[name="tax"]'))) updateInvoiceTotals();
+    if (event.target.closest("#invoiceForm") && (event.target.matches('[name="qty"],[name="price"],[name="discount"],[name="additionalFee"],[name="tax"]'))) updateInvoiceTotals();
   });
   document.addEventListener("change", (event) => {
     if (event.target.id === "invoiceFilter") { invoiceFilter = event.target.value; invoicePage = 1; render(); }
     if (event.target.id === "revenuePeriod") { chartPeriod = event.target.value; drawChart(); }
-    if (event.target.matches("#invoiceForm [name=productId]")) {
-      const product = data.products.find((item) => item.id === event.target.value);
-      if (product) { const row = event.target.closest("tr"); row.querySelector('[name="price"]').value = product.price; updateInvoiceTotals(); }
+    if (event.target.matches("#invoiceForm [name=customerId]")) {
+      const customer = data.customers.find((item) => item.id === event.target.value);
+      if (customer) {
+        document.getElementById("customerName").value = customer.name;
+        document.getElementById("customerPhone").value = customer.phone;
+        document.getElementById("customerAddress").value = customer.address;
+      }
+    }
+    if (event.target.matches("#invoiceForm [name=name]")) {
+      const product = data.products.find((item) => item.name.toLowerCase() === event.target.value.trim().toLowerCase());
+      if (product) {
+        const row = event.target.closest("tr");
+        row.querySelector('[name="description"]').value = product.description || "";
+        row.querySelector('[name="price"]').value = product.price;
+        row.dataset.productId = product.id;
+        updateInvoiceTotals();
+      } else {
+        event.target.closest("tr").dataset.productId = "";
+      }
     }
     if (event.target.id === "businessLogo") readLogoFile(event.target.files[0]);
   });
@@ -439,31 +528,40 @@
     reader.readAsDataURL(file);
   }
 
-  document.addEventListener("submit", (event) => {
+  document.addEventListener("submit", async (event) => {
     if (event.target.id === "invoiceForm") {
       event.preventDefault();
       const form = event.target;
       const formData = new FormData(form);
       const items = collectFormItems();
-      if (!items.length || items.some((item) => !item.productId || item.qty < 1 || item.price < 0)) { toast("Pilih produk dan pastikan jumlah serta harga item valid.", "error"); return; }
+      if (!items.length || items.some((item) => !item.name || !item.unit || !Number.isFinite(item.qty) || item.qty <= 0 || !Number.isFinite(item.price) || item.price < 0)) { toast("Isi nama, satuan, kuantitas, dan harga item dengan nilai yang valid.", "error"); return; }
       if (formData.get("dueDate") < formData.get("issueDate")) { toast("Tanggal jatuh tempo tidak boleh sebelum tanggal invoice.", "error"); return; }
       const existing = editingInvoiceId ? data.invoices.find((item) => item.id === editingInvoiceId) : null;
       const invoice = {
         id: existing ? existing.id : "inv-" + Date.now(),
         number: String(formData.get("number")).trim(),
         customerId: formData.get("customerId"),
+        customerName: String(formData.get("customerName")).trim(),
+        customerPhone: String(formData.get("customerPhone") || "").trim(),
+        customerAddress: String(formData.get("customerAddress") || "").trim(),
         issueDate: formData.get("issueDate"),
         dueDate: formData.get("dueDate"),
         status: existing ? existing.status : "unpaid",
         discount: Math.max(0, Number(formData.get("discount")) || 0),
+        additionalFee: Math.max(0, Number(formData.get("additionalFee")) || 0),
         tax: Math.min(100, Math.max(0, Number(formData.get("tax")) || 0)),
         notes: String(formData.get("notes") || "").trim(),
         items
       };
       const duplicate = data.invoices.some((item) => item.number.toLowerCase() === invoice.number.toLowerCase() && item.id !== invoice.id);
       if (duplicate) { toast("Nomor invoice sudah digunakan.", "error"); return; }
-      if (existing) Object.assign(existing, invoice); else data.invoices.unshift(invoice);
-      if (saveData()) { editingInvoiceId = invoice.id; toast(existing ? "Invoice berhasil diperbarui." : "Invoice berhasil dibuat."); navigate("invoice-detail"); }
+      try {
+        const savedInvoice = await saveRemoteInvoice(invoice);
+        if (existing) Object.assign(existing, savedInvoice); else data.invoices.unshift(savedInvoice);
+        if (saveData()) { editingInvoiceId = savedInvoice.id; toast(existing ? "Invoice berhasil diperbarui." : "Invoice berhasil dibuat."); navigate("invoice-detail"); }
+      } catch (error) {
+        toast(error.message, "error");
+      }
     }
     if (event.target.id === "entityForm") {
       event.preventDefault();
@@ -502,4 +600,5 @@
   document.getElementById("todayLabel").textContent = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric" }).format(today);
   window.addEventListener("resize", () => { if (currentPage === "dashboard") drawChart(); });
   render();
+  loadRemoteInvoices();
 })();

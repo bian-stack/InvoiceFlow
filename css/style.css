@@ -138,7 +138,7 @@ tbody tr:hover { background: #fbfcff; }
 .pagination .page-current { color: var(--blue); border-color: #dce3ff; background: #f1f3ff; }
 .toolbar-note { color: #9aa5b5; font-size: 10px; }
 .content-grid { display: grid; grid-template-columns: minmax(0,1fr) 310px; gap: 18px; align-items: start; }
-.form-panel { padding: 21px; }
+.form-panel { min-width: 0; padding: 21px; }
 .form-section + .form-section { padding-top: 22px; margin-top: 22px; border-top: 1px solid #edf0f5; }
 .form-section-title { margin: 0 0 16px; font: 700 13px Manrope, sans-serif; }
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
@@ -146,6 +146,7 @@ tbody tr:hover { background: #fbfcff; }
 .field { display: grid; gap: 7px; }
 .field.full { grid-column: 1/-1; }
 .field label { color: #637188; font-size: 10px; font-weight: 700; }
+.field-hint { color: #99a4b4; font-size: 10px; }
 .field input, .field select, .field textarea { width: 100%; min-height: 38px; padding: 9px 10px; border: 1px solid #e7ebf1; border-radius: 6px; outline: 0; color: #36445a; background: #fff; font-size: 11px; }
 .field textarea { min-height: 74px; resize: vertical; }
 .field input::placeholder, .field textarea::placeholder { color: #b1bac6; }
@@ -155,7 +156,9 @@ tbody tr:hover { background: #fbfcff; }
 .line-items td { padding: 9px 7px; }
 .line-items input, .line-items select { width: 100%; min-width: 65px; height: 34px; padding: 0 7px; border: 1px solid #e8ecf2; border-radius: 5px; outline: 0; color: #45536a; font-size: 10px; }
 .line-items .item-name { min-width: 145px; }
+.line-items .item-description { display: block; min-width: 145px; margin-top: 6px; color: #7c899b; }
 .line-items .item-qty { width: 62px; min-width: 55px; }
+.line-items .item-unit { width: 80px; min-width: 70px; }
 .line-items .item-price { width: 110px; min-width: 85px; }
 .line-items .item-total { color: #3a4960; font-weight: 700; }
 .line-item-remove { border: 0; color: #a1aaba; background: none; font-size: 15px; }
@@ -177,6 +180,11 @@ tbody tr:hover { background: #fbfcff; }
 .summary-hint { margin: 13px 0 0; color: #99a4b4; font-size: 10px; line-height: 1.6; }
 .detail-hero { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 23px 24px; margin-bottom: 17px; border: 1px solid #edf0f5; border-radius: 10px; background: #fff; box-shadow: var(--shadow); }
 .detail-label { color: #929eaf; font-size: 10px; }
+.business-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.business-identity > div { min-width: 180px; }
+.business-contact { margin: 5px 0 0; color: #8290a5; font-size: 10px; line-height: 1.6; }
+.invoice-logo { width: 48px; height: 48px; object-fit: contain; }
+.line-description { margin-top: 4px; color: #8290a5; font-size: 10px; white-space: normal; }
 .detail-hero h1 { margin: 6px 0 0; font: 700 22px Manrope, sans-serif; }
 .detail-total { text-align: right; }
 .detail-total span { color: #929eaf; font-size: 10px; }
@@ -225,7 +233,7 @@ tbody tr:hover { background: #fbfcff; }
   .today-label { display: none; }
   .page-content { padding: 27px 18px 38px; }
   .dashboard-grid { grid-template-columns: 1fr; }
-  .content-grid { grid-template-columns: 1fr; }
+  .content-grid { grid-template-columns: minmax(0,1fr); }
   .summary-card { position: static; }
 }
 @media (max-width: 560px) {
@@ -254,7 +262,11 @@ tbody tr:hover { background: #fbfcff; }
   .detail-total { text-align: left; }
   .detail-grid { grid-template-columns: 1fr; }
   .detail-totals { width: auto; margin: 0 13px 16px; }
-  .detail-hero .heading-actions { width: 100%; }
+  .detail-hero + .detail-grid { margin-top: 0; }
+  .business-identity { align-items: flex-start; }
+  .business-identity > div { min-width: 0; flex: 1; }
+  .page-heading .heading-actions { flex-wrap: wrap; }
+  .page-heading .heading-actions .btn { flex: 1 1 40%; }
   .breadcrumbs { gap: 6px; font-size: 11px; }
 }
 @media print {
@@ -265,6 +277,8 @@ tbody tr:hover { background: #fbfcff; }
   .page-content { max-width: none; padding: 0 !important; }
   .detail-hero, .detail-card, .table-panel { border: 0; box-shadow: none; }
   .detail-hero { padding: 0 0 18px; border-bottom: 1px solid #ddd; }
+  .business-contact { color: #444; }
+  .invoice-logo { print-color-adjust: exact; }
   .detail-grid { margin-top: 22px; }
   .detail-card { padding: 0; }
   .table-panel { overflow: visible; }
