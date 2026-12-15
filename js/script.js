@@ -81,6 +81,12 @@
     try {
       const response = await fetch(INVOICE_API, { headers: { Accept: "application/json" } });
       if (response.status === 404) return;
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.toLowerCase().includes("application/json")) {
+        const body = await response.text();
+        if (body.trimStart().startsWith("<?php")) return;
+        throw new Error("Server invoice tidak mengirimkan respons JSON.");
+      }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Database invoice tidak dapat dibaca.");
       if (!Array.isArray(result.invoices)) throw new Error("Respons server invoice tidak valid.");
